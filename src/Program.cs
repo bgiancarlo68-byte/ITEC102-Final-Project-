@@ -1,430 +1,493 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
-using System.Text.Json;
-using QuestPDF.Fluent;
-using QuestPDF.Helpers;
-using QuestPDF.Infrastructure;
+using System.Text;
 
 class Student
 {
-    public string Id { get; set; } = "";
-    public string Name { get; set; } = "";
-    public DateTime RegisteredAt { get; set; } = DateTime.Now;
+    public string ID;
+    public string Name;
+    public string Section;
+
+    public Student(string id, string name, string section)
+    {
+        ID = id;
+        Name = name;
+        Section = section;
+    }
+}
+
+class Instructor
+{
+    public string Name;
+    public string Password;
+
+    public Instructor(string name, string password)
+    {
+        Name = name;
+        Password = password;
+    }
 }
 
 class AttendanceRecord
 {
-    public string StudentId { get; set; } = "";
-    public string Date { get; set; } = "";        // yyyy-MM-dd
-    public string Subject { get; set; } = "";
-    public string ClassTime { get; set; } = "";   // e.g. 08:00 (class start)
-    public string LoginTime { get; set; } = "";   // actual login time, "--" if absent
-    public string Status { get; set; } = "";      // Present / Late / Absent
+    public string StudentID;
+    public string Section;
+    public string Date;
+    public string Subject;
+    public string ClassTime;
+    public string LoginTime;
+    public string Status;
+    public string MarkedBy;
+
+    public AttendanceRecord(
+        string studentID,
+        string section,
+        string date,
+        string subject,
+        string classTime,
+        string loginTime,
+        string status,
+        string markedBy)
+    {
+        StudentID = studentID;
+        Section = section;
+        Date = date;
+        Subject = subject;
+        ClassTime = classTime;
+        LoginTime = loginTime;
+        Status = status;
+        MarkedBy = markedBy;
+    }
 }
 
 class ClassSlot
 {
-    public string Subject { get; }
-    public TimeSpan Start { get; }
-    public TimeSpan End { get; }
+    public string Subject;
+    public TimeSpan Start;
+    public TimeSpan End;
 
-    public ClassSlot(string subject, int sh, int sm, int eh, int em)
+    public ClassSlot(string subject, int startHour, int startMinute,
+                     int endHour, int endMinute)
     {
         Subject = subject;
-        Start = new TimeSpan(sh, sm, 0);
-        End = new TimeSpan(eh, em, 0);
+        Start = new TimeSpan(startHour, startMinute, 0);
+        End = new TimeSpan(endHour, endMinute, 0);
     }
 }
 
 class Program
 {
-    static List<Student> students = new();
-    static List<AttendanceRecord> records = new();
+    static List<Student> students = new List<Student>();
+    static List<Instructor> instructors = new List<Instructor>();
+    static List<AttendanceRecord> records = new List<AttendanceRecord>();
 
-    static readonly string studentFile = "students.json";
-    static readonly string attendanceFile = "attendance.json";
-
-    // ---------- SETTINGS ----------
-    // Logging in on or before the class start time = Present.
-    // Logging in after the class start, up to this many minutes = Late.
-    // After this many minutes the student can no longer log in = Absent.
-    static readonly int GraceMinutes = 15;
-
-    // Students may log in this many minutes BEFORE a class starts.
-    static readonly int EarlyLoginMinutes = 10;
-
-    // ---------- BSCS 1B WEEKLY SCHEDULE ----------
-    static readonly Dictionary<DayOfWeek, List<ClassSlot>> schedule = new()
+    static string[] sections =
     {
-        [DayOfWeek.Monday] = new()
-        {
-            new ClassSlot("ITEC 101", 8, 0, 9, 0),
-            new ClassSlot("GEC 102", 10, 0, 12, 0),
-            new ClassSlot("ITEC 102", 13, 0, 14, 0),
-            new ClassSlot("PI 100", 15, 0, 16, 0)
-        },
-        [DayOfWeek.Tuesday] = new()
-        {
-            new ClassSlot("GEC 102", 10, 0, 11, 0),
-            new ClassSlot("KOMFIL", 12, 0, 13, 0),
-            new ClassSlot("GEC 101", 13, 0, 15, 0),
-            new ClassSlot("ITEC 102", 15, 0, 16, 0)
-        },
-        [DayOfWeek.Wednesday] = new()
-        {
-            new ClassSlot("ITEC 101", 8, 0, 9, 0),
-            new ClassSlot("GEC 101", 9, 0, 10, 0),
-            new ClassSlot("PATHFIT", 10, 0, 12, 0),
-            new ClassSlot("ITEC 102", 13, 0, 16, 0),
-            new ClassSlot("ITEC 101", 16, 0, 17, 0)
-        },
-        [DayOfWeek.Thursday] = new()
-        {
-            new ClassSlot("KOMFIL", 10, 0, 12, 0),
-            new ClassSlot("PI 100", 13, 0, 15, 0)
-        }
+        "BSCS 1A",
+        "BSCS 1B",
+        "BSINFO 1A",
+        "BSINFO 1B",
+        "BSINFO 1C",
+        "BSINFO 1D"
     };
+
+    static int earlyLoginMinutes = 10;
+    static int graceMinutes = 15;
 
     static void Main()
     {
-        students = LoadData<Student>(studentFile);
-        records = LoadData<AttendanceRecord>(attendanceFile);
-
-        // Old student entries without a registration time start counting from now
-        foreach (Student s in students.Where(s => s.RegisteredAt == default))
-        {
-            s.RegisteredAt = DateTime.Now;
-        }
-
-        MarkAbsences();
-        SaveAll();
+        LoadData();
 
         bool running = true;
 
         while (running)
         {
             Console.Clear();
+
             Console.WriteLine("======================================");
             Console.WriteLine(" STUDENT ATTENDANCE MONITORING SYSTEM");
-            Console.WriteLine("              BSCS 1B");
             Console.WriteLine("======================================");
-            Console.WriteLine($" {DateTime.Now:dddd, MMM dd yyyy  hh:mm:ss tt}");
+            Console.WriteLine(DateTime.Now.ToString("MMMM dd, yyyy - hh:mm tt"));
             Console.WriteLine("--------------------------------------");
             Console.WriteLine("1. Register Student");
-            Console.WriteLine("2. View All Students");
-            Console.WriteLine("3. Student Log In (Class Check-in)");
-            Console.WriteLine("4. Search Student");
-            Console.WriteLine("5. View Attendance Records");
-            Console.WriteLine("6. Attendance Summary");
-            Console.WriteLine("7. Export Attendance to CSV");
-            Console.WriteLine("8. Export Full Report to PDF");
+            Console.WriteLine("2. Register Instructor");
+            Console.WriteLine("3. Instructor Login");
+            Console.WriteLine("4. Student Self Check-in");
+            Console.WriteLine("5. View All Students");
+            Console.WriteLine("6. Search Student");
+            Console.WriteLine("7. View Attendance Sheets");
+            Console.WriteLine("8. Attendance Summary");
+            Console.WriteLine("9. Export Attendance to CSV");
             Console.WriteLine("0. Exit");
             Console.WriteLine("--------------------------------------");
             Console.Write("Choose an option: ");
 
-            string choice = Console.ReadLine() ?? "";
-
-            // Automatically mark missed classes as Absent before every action
-            MarkAbsences();
+            string choice = Console.ReadLine();
 
             switch (choice)
             {
-                case "1": AddStudent(); break;
-                case "2": ViewStudents(); break;
-                case "3": StudentLogin(); break;
-                case "4": SearchStudent(); break;
-                case "5": ViewRecords(); break;
-                case "6": ShowSummary(); break;
-                case "7": ExportAttendance(); break;
-                case "8": ExportFullReportPdf(); break;
+                case "1":
+                    RegisterStudent();
+                    break;
+
+                case "2":
+                    RegisterInstructor();
+                    break;
+
+                case "3":
+                    InstructorLogin();
+                    break;
+
+                case "4":
+                    StudentCheckIn();
+                    break;
+
+                case "5":
+                    ViewStudents();
+                    break;
+
+                case "6":
+                    SearchStudent();
+                    break;
+
+                case "7":
+                    ViewAttendance();
+                    break;
+
+                case "8":
+                    AttendanceSummary();
+                    break;
+
+                case "9":
+                    ExportCSV();
+                    break;
+
                 case "0":
-                    SaveAll();
+                    SaveData();
                     running = false;
                     Console.WriteLine("Data saved. Goodbye!");
                     break;
+
                 default:
-                    Console.WriteLine("Invalid choice. Try again.");
+                    Console.WriteLine("Invalid option.");
                     Pause();
                     break;
             }
         }
     }
 
-    // =====================================================
-    //  REGISTRATION
-    // =====================================================
-    static void AddStudent()
+    // ======================================
+    // SECTION SELECTION
+    // ======================================
+
+    static string SelectSection()
+    {
+        Console.WriteLine("\nSELECT SECTION");
+
+        for (int i = 0; i < sections.Length; i++)
+        {
+            Console.WriteLine((i + 1) + ". " + sections[i]);
+        }
+
+        Console.Write("Enter section number: ");
+
+        int choice;
+
+        if (!int.TryParse(Console.ReadLine(), out choice))
+        {
+            Console.WriteLine("Invalid section.");
+            return "";
+        }
+
+        if (choice < 1 || choice > sections.Length)
+        {
+            Console.WriteLine("Invalid section.");
+            return "";
+        }
+
+        return sections[choice - 1];
+    }
+
+    // ======================================
+    // STUDENT REGISTRATION
+    // ======================================
+
+    static void RegisterStudent()
     {
         Console.Clear();
         Console.WriteLine("=== REGISTER STUDENT ===");
 
-        Console.Write("Enter student ID: ");
-        string id = (Console.ReadLine() ?? "").Trim();
+        Console.Write("Student ID: ");
+        string id = Console.ReadLine().Trim();
 
-        if (string.IsNullOrWhiteSpace(id))
+        if (id == "")
         {
-            Console.WriteLine("Student ID cannot be empty.");
+            Console.WriteLine("Student ID is required.");
             Pause();
             return;
         }
 
-        if (students.Any(s => s.Id.Equals(id, StringComparison.OrdinalIgnoreCase)))
+        if (FindStudent(id) != null)
         {
             Console.WriteLine("Student ID already exists.");
             Pause();
             return;
         }
 
-        Console.Write("Enter student name: ");
-        string name = (Console.ReadLine() ?? "").Trim();
+        Console.Write("Student Name: ");
+        string name = Console.ReadLine().Trim();
 
-        if (string.IsNullOrWhiteSpace(name))
+        if (name == "")
         {
-            Console.WriteLine("Student name cannot be empty.");
+            Console.WriteLine("Student name is required.");
             Pause();
             return;
         }
 
-        students.Add(new Student
-        {
-            Id = id,
-            Name = name,
-            RegisteredAt = DateTime.Now
-        });
+        string section = SelectSection();
 
-        SaveAll();
-        Console.WriteLine("Student registered successfully!");
-        Console.WriteLine("Attendance will now be recorded automatically when you log in during class.");
+        if (section == "")
+        {
+            Pause();
+            return;
+        }
+
+        students.Add(new Student(id, name, section));
+
+        SaveData();
+
+        Console.WriteLine("\nStudent registered successfully!");
+        Console.WriteLine("Assigned Section: " + section);
+
         Pause();
     }
 
-    static void ViewStudents()
+    // ======================================
+    // INSTRUCTOR REGISTRATION
+    // ======================================
+
+    static void RegisterInstructor()
     {
         Console.Clear();
-        Console.WriteLine("=== REGISTERED STUDENTS ===");
+        Console.WriteLine("=== REGISTER INSTRUCTOR ===");
 
-        if (students.Count == 0)
+        Console.Write("Instructor Name: ");
+        string name = Console.ReadLine().Trim();
+
+        if (name == "")
         {
-            Console.WriteLine("No students registered yet.");
+            Console.WriteLine("Instructor name is required.");
+            Pause();
+            return;
         }
-        else
-        {
-            Console.WriteLine("{0,-15} {1}", "STUDENT ID", "NAME");
-            Console.WriteLine("--------------------------------------");
 
-            foreach (Student s in students)
+        for (int i = 0; i < instructors.Count; i++)
+        {
+            if (instructors[i].Name.ToLower() == name.ToLower())
             {
-                Console.WriteLine("{0,-15} {1}", s.Id, s.Name);
+                Console.WriteLine("Instructor is already registered.");
+                Pause();
+                return;
             }
         }
 
+        Console.Write("Create Password: ");
+        string password = Console.ReadLine();
+
+        if (password == "")
+        {
+            Console.WriteLine("Password is required.");
+            Pause();
+            return;
+        }
+
+        instructors.Add(new Instructor(name, password));
+
+        SaveData();
+
+        Console.WriteLine("\nInstructor registered successfully!");
+
         Pause();
     }
 
-    // =====================================================
-    //  AUTOMATIC LOGIN / CHECK-IN (REAL TIME)
-    // =====================================================
-    static void StudentLogin()
+    // ======================================
+    // INSTRUCTOR LOGIN
+    // ======================================
+
+    static void InstructorLogin()
     {
         Console.Clear();
-        Console.WriteLine("=== STUDENT LOG IN ===");
+        Console.WriteLine("=== INSTRUCTOR LOGIN ===");
 
-        if (students.Count == 0)
+        Console.Write("Instructor Name: ");
+        string name = Console.ReadLine().Trim();
+
+        Console.Write("Password: ");
+        string password = Console.ReadLine();
+
+        Instructor loggedIn = null;
+
+        for (int i = 0; i < instructors.Count; i++)
         {
-            Console.WriteLine("No students registered yet.");
-            Pause();
-            return;
-        }
-
-        Console.Write("Enter your student ID: ");
-        string id = (Console.ReadLine() ?? "").Trim();
-
-        Student? student = FindStudent(id);
-
-        if (student == null)
-        {
-            Console.WriteLine("Student not found. Please register first.");
-            Pause();
-            return;
-        }
-
-        DateTime now = DateTime.Now;
-        ClassSlot? slot = GetCurrentClass(now);
-
-        Console.WriteLine($"\nWelcome, {student.Name}!");
-        Console.WriteLine($"Log in time: {now:hh:mm:ss tt}");
-
-        if (slot == null)
-        {
-            Console.WriteLine("\nNo class is open for log in right now.");
-            Console.WriteLine($"(Log in opens {EarlyLoginMinutes} minutes before class and closes {GraceMinutes} minutes after it starts.");
-            Console.WriteLine(" After that, the student is marked Absent.)");
-
-            ClassSlot? next = GetNextClass(now, out DateTime nextStart);
-            if (next != null)
+            if (instructors[i].Name.ToLower() == name.ToLower()
+                && instructors[i].Password == password)
             {
-                Console.WriteLine($"Next class: {next.Subject} on {nextStart:dddd} at {nextStart:h:mm tt}");
+                loggedIn = instructors[i];
+                break;
             }
+        }
+
+        if (loggedIn == null)
+        {
+            Console.WriteLine("\nInvalid name or password.");
             Pause();
             return;
         }
 
-        DateTime classStart = now.Date + slot.Start;
-        string date = now.ToString("yyyy-MM-dd");
-        string classTime = classStart.ToString("HH:mm");
+        Console.WriteLine("\nWelcome, " + loggedIn.Name + "!");
 
-        AttendanceRecord? existing = records.FirstOrDefault(r =>
-            r.StudentId.Equals(student.Id, StringComparison.OrdinalIgnoreCase)
-            && r.Date == date
-            && r.Subject == slot.Subject
-            && r.ClassTime == classTime);
+        ManageAttendance(loggedIn.Name);
+    }
 
-        if (existing != null)
+    // ======================================
+    // INSTRUCTOR ATTENDANCE
+    // ======================================
+
+    static void ManageAttendance(string instructorName)
+    {
+        Console.WriteLine("\n=== MANAGE ATTENDANCE ===");
+
+        string section = SelectSection();
+
+        if (section == "")
         {
-            Console.WriteLine($"\nYou already logged in for {slot.Subject} today.");
-            Console.WriteLine($"Status: {existing.Status} (at {existing.LoginTime})");
             Pause();
             return;
         }
 
-        // Status is decided ONLY by the system clock:
-        //   on or before class start             = Present
-        //   after start, up to 15 minutes after  = Late
-        string status = now <= classStart ? "Present" : "Late";
+        Console.Write("Enter Subject Code: ");
+        string subject = Console.ReadLine().Trim().ToUpper();
 
-        records.Add(new AttendanceRecord
+        if (subject == "")
         {
-            StudentId = student.Id,
-            Date = date,
-            Subject = slot.Subject,
-            ClassTime = classTime,
-            LoginTime = now.ToString("hh:mm:ss tt"),
-            Status = status
-        });
-
-        SaveAll();
-
-        Console.WriteLine($"\nSubject: {slot.Subject} ({Fmt(slot.Start)} - {Fmt(slot.End)})");
-        Console.WriteLine($"Status : {status.ToUpper()}");
-        Pause();
-    }
-
-    // Returns the class the student can log in to right now (or null).
-    // The log in window is: [start - EarlyLoginMinutes] to [start + GraceMinutes].
-    static ClassSlot? GetCurrentClass(DateTime now)
-    {
-        if (!schedule.TryGetValue(now.DayOfWeek, out List<ClassSlot>? slots))
-        {
-            return null;
+            Console.WriteLine("Subject code is required.");
+            Pause();
+            return;
         }
 
-        TimeSpan t = now.TimeOfDay;
+        List<Student> classStudents = new List<Student>();
 
-        return slots.FirstOrDefault(s =>
-            t >= s.Start - TimeSpan.FromMinutes(EarlyLoginMinutes)
-            && t <= s.Start + TimeSpan.FromMinutes(GraceMinutes));
-    }
-
-    static ClassSlot? GetNextClass(DateTime now, out DateTime start)
-    {
-        for (int i = 0; i <= 7; i++)
+        for (int i = 0; i < students.Count; i++)
         {
-            DateTime day = now.Date.AddDays(i);
+            if (students[i].Section == section)
+            {
+                classStudents.Add(students[i]);
+            }
+        }
 
-            if (!schedule.TryGetValue(day.DayOfWeek, out List<ClassSlot>? slots))
+        if (classStudents.Count == 0)
+        {
+            Console.WriteLine("No students registered in this section.");
+            Pause();
+            return;
+        }
+
+        string date = DateTime.Now.ToString("yyyy-MM-dd");
+        string classTime = DateTime.Now.ToString("HH:mm");
+
+        Console.WriteLine("\nSECTION: " + section);
+        Console.WriteLine("SUBJECT: " + subject);
+        Console.WriteLine("DATE: " + date);
+        Console.WriteLine("--------------------------------------");
+        Console.WriteLine("P = Present");
+        Console.WriteLine("L = Late");
+        Console.WriteLine("A = Absent");
+        Console.WriteLine("S = Skip");
+        Console.WriteLine("--------------------------------------");
+
+        for (int i = 0; i < classStudents.Count; i++)
+        {
+            Student student = classStudents[i];
+
+            Console.Write("\n" + student.ID + " - " + student.Name);
+            Console.Write(" : ");
+
+            string mark = Console.ReadLine().Trim().ToUpper();
+
+            if (mark == "S" || mark == "")
             {
                 continue;
             }
 
-            foreach (ClassSlot s in slots.OrderBy(s => s.Start))
+            if (mark != "P" && mark != "L" && mark != "A")
             {
-                if (day + s.Start > now)
-                {
-                    start = day + s.Start;
-                    return s;
-                }
+                Console.WriteLine("Invalid attendance status.");
+                continue;
             }
+
+            string status = "";
+
+            if (mark == "P")
+                status = "Present";
+            else if (mark == "L")
+                status = "Late";
+            else
+                status = "Absent";
+
+            AttendanceRecord existing = FindRecord(
+                student.ID, date, section, subject);
+
+            string loginTime = "--";
+
+            if (mark == "P" || mark == "L")
+            {
+                loginTime = DateTime.Now.ToString("hh:mm:ss tt");
+            }
+
+            if (existing == null)
+            {
+                records.Add(new AttendanceRecord(
+                    student.ID,
+                    section,
+                    date,
+                    subject,
+                    classTime,
+                    loginTime,
+                    status,
+                    instructorName
+                ));
+            }
+            else
+            {
+                existing.Status = status;
+                existing.LoginTime = loginTime;
+                existing.MarkedBy = instructorName;
+            }
+
+            SaveData();
+
+            Console.WriteLine("Recorded: " + status);
         }
 
-        start = default;
-        return null;
+        Console.WriteLine("\nAttendance session completed.");
+
+        Pause();
     }
 
-    // =====================================================
-    //  AUTOMATIC ABSENCES
-    //  Once the 15-minute late window has passed with no log in = Absent
-    // =====================================================
-    static void MarkAbsences()
-    {
-        DateTime now = DateTime.Now;
-        bool changed = false;
+    // ======================================
+    // STUDENT SELF CHECK-IN
+    // ======================================
 
-        foreach (Student student in students)
-        {
-            for (DateTime day = student.RegisteredAt.Date; day <= now.Date; day = day.AddDays(1))
-            {
-                if (!schedule.TryGetValue(day.DayOfWeek, out List<ClassSlot>? slots))
-                {
-                    continue;
-                }
-
-                foreach (ClassSlot slot in slots)
-                {
-                    DateTime start = day + slot.Start;
-                    DateTime lateCutoff = start.AddMinutes(GraceMinutes);
-
-                    // Log in window still open, or class started before the student registered
-                    if (now <= lateCutoff || start < student.RegisteredAt)
-                    {
-                        continue;
-                    }
-
-                    string date = day.ToString("yyyy-MM-dd");
-                    string classTime = start.ToString("HH:mm");
-
-                    bool hasRecord = records.Any(r =>
-                        r.StudentId.Equals(student.Id, StringComparison.OrdinalIgnoreCase)
-                        && r.Date == date
-                        && r.Subject == slot.Subject
-                        && r.ClassTime == classTime);
-
-                    if (!hasRecord)
-                    {
-                        records.Add(new AttendanceRecord
-                        {
-                            StudentId = student.Id,
-                            Date = date,
-                            Subject = slot.Subject,
-                            ClassTime = classTime,
-                            LoginTime = "--",
-                            Status = "Absent"
-                        });
-                        changed = true;
-                    }
-                }
-            }
-        }
-
-        if (changed)
-        {
-            SaveAll();
-        }
-    }
-
-    // =====================================================
-    //  VIEWING
-    // =====================================================
-    static void SearchStudent()
+    static void StudentCheckIn()
     {
         Console.Clear();
-        Console.WriteLine("=== SEARCH STUDENT ===");
+        Console.WriteLine("=== STUDENT SELF CHECK-IN ===");
 
-        Console.Write("Enter student ID: ");
-        string id = (Console.ReadLine() ?? "").Trim();
+        Console.Write("Enter Student ID: ");
+        string id = Console.ReadLine().Trim();
 
-        Student? student = FindStudent(id);
+        Student student = FindStudent(id);
 
         if (student == null)
         {
@@ -433,105 +496,358 @@ class Program
             return;
         }
 
-        Console.WriteLine($"Student ID: {student.Id}");
-        Console.WriteLine($"Student Name: {student.Name}");
-        Console.WriteLine("\nAttendance History:");
+        Console.WriteLine("\nWelcome, " + student.Name + "!");
+        Console.WriteLine("Section: " + student.Section);
 
-        var history = records
-            .Where(r => r.StudentId.Equals(student.Id, StringComparison.OrdinalIgnoreCase))
-            .OrderBy(r => r.Date)
-            .ThenBy(r => r.ClassTime)
-            .ToList();
+        // Automatic schedule detection is currently
+        // available only for BSCS 1B.
 
-        if (history.Count == 0)
+        if (student.Section != "BSCS 1B")
+        {
+            Console.WriteLine("\nThe timetable for this section has not been added yet.");
+            Console.WriteLine("Please ask your instructor to record your attendance.");
+            Pause();
+            return;
+        }
+
+        DateTime now = DateTime.Now;
+
+        List<ClassSlot> todayClasses = GetTodaySchedule();
+
+        ClassSlot currentClass = null;
+
+        for (int i = 0; i < todayClasses.Count; i++)
+        {
+            DateTime start = now.Date.Add(todayClasses[i].Start);
+
+            DateTime openTime = start.AddMinutes(-earlyLoginMinutes);
+            DateTime closeTime = start.AddMinutes(graceMinutes);
+
+            if (now >= openTime && now <= closeTime)
+            {
+                currentClass = todayClasses[i];
+                break;
+            }
+        }
+
+        if (currentClass == null)
+        {
+            Console.WriteLine("\nNo class is currently open for check-in.");
+            Console.WriteLine("Check-in opens 10 minutes before class.");
+            Console.WriteLine("Check-in closes 15 minutes after class starts.");
+            Pause();
+            return;
+        }
+
+        string date = now.ToString("yyyy-MM-dd");
+
+        AttendanceRecord existing = FindRecord(
+            student.ID,
+            date,
+            student.Section,
+            currentClass.Subject
+        );
+
+        if (existing != null)
+        {
+            Console.WriteLine("\nYou already have an attendance record.");
+            Console.WriteLine("Status: " + existing.Status);
+            Console.WriteLine("Login Time: " + existing.LoginTime);
+            Pause();
+            return;
+        }
+
+        DateTime classStart = now.Date.Add(currentClass.Start);
+
+        string status;
+
+        if (now <= classStart)
+            status = "Present";
+        else
+            status = "Late";
+
+        records.Add(new AttendanceRecord(
+            student.ID,
+            student.Section,
+            date,
+            currentClass.Subject,
+            currentClass.Start.ToString(@"hh\:mm"),
+            now.ToString("hh:mm:ss tt"),
+            status,
+            "Student Self Check-in"
+        ));
+
+        SaveData();
+
+        Console.WriteLine("\nCheck-in successful!");
+        Console.WriteLine("Subject: " + currentClass.Subject);
+        Console.WriteLine("Status: " + status);
+
+        Pause();
+    }
+
+    // ======================================
+    // BSCS 1B SCHEDULE
+    // ======================================
+
+    static List<ClassSlot> GetTodaySchedule()
+    {
+        List<ClassSlot> today = new List<ClassSlot>();
+
+        switch (DateTime.Now.DayOfWeek)
+        {
+            case DayOfWeek.Monday:
+                today.Add(new ClassSlot("ITEC 101", 8, 0, 9, 0));
+                today.Add(new ClassSlot("GEC 102", 10, 0, 12, 0));
+                today.Add(new ClassSlot("ITEC 102", 13, 0, 14, 0));
+                today.Add(new ClassSlot("PI 100", 15, 0, 16, 0));
+                break;
+
+            case DayOfWeek.Tuesday:
+                today.Add(new ClassSlot("GEC 102", 10, 0, 11, 0));
+                today.Add(new ClassSlot("KOMFIL", 12, 0, 13, 0));
+                today.Add(new ClassSlot("GEC 101", 13, 0, 15, 0));
+                today.Add(new ClassSlot("ITEC 102", 15, 0, 16, 0));
+                break;
+
+            case DayOfWeek.Wednesday:
+                today.Add(new ClassSlot("ITEC 101", 8, 0, 9, 0));
+                today.Add(new ClassSlot("GEC 101", 9, 0, 10, 0));
+                today.Add(new ClassSlot("PATHFIT", 10, 0, 12, 0));
+                today.Add(new ClassSlot("ITEC 102", 13, 0, 16, 0));
+                today.Add(new ClassSlot("ITEC 101", 16, 0, 17, 0));
+                break;
+
+            case DayOfWeek.Thursday:
+                today.Add(new ClassSlot("KOMFIL", 10, 0, 12, 0));
+                today.Add(new ClassSlot("PI 100", 13, 0, 15, 0));
+                break;
+        }
+
+        return today;
+    }
+
+    // ======================================
+    // VIEW ALL STUDENTS
+    // ======================================
+
+    static void ViewStudents()
+    {
+        Console.Clear();
+        Console.WriteLine("=== REGISTERED STUDENTS ===");
+
+        if (students.Count == 0)
+        {
+            Console.WriteLine("No registered students.");
+        }
+
+        for (int i = 0; i < students.Count; i++)
+        {
+            Console.WriteLine(
+                students[i].ID + " | " +
+                students[i].Name + " | " +
+                students[i].Section
+            );
+        }
+
+        Pause();
+    }
+
+    // ======================================
+    // SEARCH STUDENT
+    // ======================================
+
+    static void SearchStudent()
+    {
+        Console.Clear();
+        Console.WriteLine("=== SEARCH STUDENT ===");
+
+        Console.Write("Enter Student ID: ");
+        string id = Console.ReadLine().Trim();
+
+        Student student = FindStudent(id);
+
+        if (student == null)
+        {
+            Console.WriteLine("Student not found.");
+            Pause();
+            return;
+        }
+
+        Console.WriteLine("\nStudent ID: " + student.ID);
+        Console.WriteLine("Name: " + student.Name);
+        Console.WriteLine("Section: " + student.Section);
+
+        Console.WriteLine("\nATTENDANCE HISTORY");
+
+        bool found = false;
+
+        for (int i = 0; i < records.Count; i++)
+        {
+            if (records[i].StudentID == student.ID)
+            {
+                found = true;
+
+                Console.WriteLine(
+                    records[i].Date + " | " +
+                    records[i].Subject + " | " +
+                    records[i].LoginTime + " | " +
+                    records[i].Status
+                );
+            }
+        }
+
+        if (!found)
         {
             Console.WriteLine("No attendance records found.");
         }
-        else
-        {
-            Console.WriteLine("{0,-12} {1,-10} {2,-12} {3,-8}", "DATE", "SUBJECT", "LOGIN", "STATUS");
-            Console.WriteLine("--------------------------------------");
-
-            foreach (AttendanceRecord r in history)
-            {
-                Console.WriteLine("{0,-12} {1,-10} {2,-12} {3,-8}",
-                    r.Date, r.Subject, r.LoginTime, r.Status);
-            }
-        }
 
         Pause();
     }
 
-    static void ViewRecords()
+    // ======================================
+    // VIEW ATTENDANCE SHEETS
+    // ======================================
+
+    static void ViewAttendance()
     {
         Console.Clear();
-        Console.WriteLine("=== ATTENDANCE RECORDS ===");
+        Console.WriteLine("=== ATTENDANCE SHEETS ===");
 
-        if (records.Count == 0)
+        Console.WriteLine("1. View All Records");
+        Console.WriteLine("2. Filter by Section and Subject");
+        Console.Write("Choose: ");
+
+        string choice = Console.ReadLine();
+
+        string section = "";
+        string subject = "";
+
+        if (choice == "2")
         {
-            Console.WriteLine("No attendance records yet.");
-        }
-        else
-        {
-            foreach (AttendanceRecord r in records.OrderBy(r => r.Date).ThenBy(r => r.ClassTime))
+            section = SelectSection();
+
+            if (section == "")
             {
-                Console.WriteLine(
-                    $"{r.Date} | {r.Subject,-8} | {r.StudentId} | {GetName(r.StudentId)} | {r.LoginTime} | {r.Status}");
+                Pause();
+                return;
             }
+
+            Console.Write("Enter Subject Code: ");
+            subject = Console.ReadLine().Trim().ToUpper();
+        }
+        else if (choice != "1")
+        {
+            Console.WriteLine("Invalid option.");
+            Pause();
+            return;
+        }
+
+        Console.WriteLine("\nDATE | SECTION | SUBJECT | STUDENT ID | LOGIN TIME | STATUS");
+
+        bool found = false;
+
+        for (int i = 0; i < records.Count; i++)
+        {
+            AttendanceRecord r = records[i];
+
+            if (choice == "2")
+            {
+                if (r.Section != section || r.Subject != subject)
+                {
+                    continue;
+                }
+            }
+
+            found = true;
+
+            Console.WriteLine(
+                r.Date + " | " +
+                r.Section + " | " +
+                r.Subject + " | " +
+                r.StudentID + " | " +
+                r.LoginTime + " | " +
+                r.Status
+            );
+        }
+
+        if (!found)
+        {
+            Console.WriteLine("No matching attendance records.");
         }
 
         Pause();
     }
 
-    static void ShowSummary()
+    // ======================================
+    // ATTENDANCE SUMMARY
+    // ======================================
+
+    static void AttendanceSummary()
     {
         Console.Clear();
         Console.WriteLine("=== ATTENDANCE SUMMARY ===");
 
-        int present = records.Count(r => r.Status == "Present");
-        int absent = records.Count(r => r.Status == "Absent");
-        int late = records.Count(r => r.Status == "Late");
+        int present = 0;
+        int late = 0;
+        int absent = 0;
 
-        Console.WriteLine($"Registered Students: {students.Count}");
-        Console.WriteLine($"Total Records: {records.Count}");
-        Console.WriteLine($"Present: {present}");
-        Console.WriteLine($"Late: {late}");
-        Console.WriteLine($"Absent: {absent}");
-
-        if (records.Count > 0)
+        for (int i = 0; i < records.Count; i++)
         {
-            double rate = (double)present / records.Count * 100;
-            Console.WriteLine($"Present Rate: {rate:F2}%");
-
-            Console.WriteLine("\nPer Student:");
-            Console.WriteLine("{0,-12} {1,-20} {2,-8} {3,-6} {4,-7}", "ID", "NAME", "PRESENT", "LATE", "ABSENT");
-            Console.WriteLine("-------------------------------------------------------");
-
-            foreach (Student s in students)
-            {
-                var mine = records.Where(r => r.StudentId.Equals(s.Id, StringComparison.OrdinalIgnoreCase)).ToList();
-                Console.WriteLine("{0,-12} {1,-20} {2,-8} {3,-6} {4,-7}",
-                    s.Id, s.Name,
-                    mine.Count(r => r.Status == "Present"),
-                    mine.Count(r => r.Status == "Late"),
-                    mine.Count(r => r.Status == "Absent"));
-            }
+            if (records[i].Status == "Present")
+                present++;
+            else if (records[i].Status == "Late")
+                late++;
+            else if (records[i].Status == "Absent")
+                absent++;
         }
-        else
+
+        Console.WriteLine("Registered Students: " + students.Count);
+        Console.WriteLine("Total Attendance Records: " + records.Count);
+        Console.WriteLine("Present: " + present);
+        Console.WriteLine("Late: " + late);
+        Console.WriteLine("Absent: " + absent);
+
+        Console.WriteLine("\nPER-STUDENT SUMMARY");
+
+        for (int i = 0; i < students.Count; i++)
         {
-            Console.WriteLine("No attendance data to calculate.");
+            int studentPresent = 0;
+            int studentLate = 0;
+            int studentAbsent = 0;
+
+            for (int j = 0; j < records.Count; j++)
+            {
+                if (records[j].StudentID == students[i].ID)
+                {
+                    if (records[j].Status == "Present")
+                        studentPresent++;
+                    else if (records[j].Status == "Late")
+                        studentLate++;
+                    else if (records[j].Status == "Absent")
+                        studentAbsent++;
+                }
+            }
+
+            Console.WriteLine(
+                students[i].Name +
+                " | Present: " + studentPresent +
+                " | Late: " + studentLate +
+                " | Absent: " + studentAbsent
+            );
         }
 
         Pause();
     }
 
-    // =====================================================
-    //  EXPORT
-    // =====================================================
-    static void ExportAttendance()
+    // ======================================
+    // CSV EXPORT
+    // ======================================
+
+    static void ExportCSV()
     {
         Console.Clear();
-        Console.WriteLine("=== EXPORT ATTENDANCE RECORDS ===");
+        Console.WriteLine("=== EXPORT ATTENDANCE TO CSV ===");
 
         if (records.Count == 0)
         {
@@ -540,353 +856,232 @@ class Program
             return;
         }
 
-        string? path = GetExportPath();
+        Console.Write("Enter file name: ");
+        string fileName = Console.ReadLine().Trim();
 
-        if (path == null)
+        if (fileName == "")
         {
+            Console.WriteLine("File name is required.");
             Pause();
             return;
         }
 
-        try
+        if (!fileName.EndsWith(".csv"))
         {
-            List<string> lines = new()
-            {
-                "Student ID,Student Name,Date,Subject,Class Start,Login Time,Status"
-            };
-
-            foreach (AttendanceRecord r in records.OrderBy(r => r.Date).ThenBy(r => r.ClassTime))
-            {
-                lines.Add(
-                    $"{Csv(r.StudentId)},{Csv(GetName(r.StudentId))},{Csv(r.Date)},{Csv(r.Subject)},{Csv(r.ClassTime)},{Csv(r.LoginTime)},{Csv(r.Status)}");
-            }
-
-            File.WriteAllLines(path, lines);
-
-            Console.WriteLine("Attendance exported successfully!");
-            Console.WriteLine($"Saved to: {path}");
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"Export failed: {ex.Message}");
+            fileName += ".csv";
         }
 
-        Pause();
-    }
+        List<string> lines = new List<string>();
 
-    static string? GetExportPath()
-    {
-        Console.Write("Enter file name (without .csv): ");
-        string fileName = (Console.ReadLine() ?? "").Trim();
+        lines.Add("Student ID,Student Name,Section,Date,Subject,Class Time,Login Time,Status,Marked By");
 
-        if (string.IsNullOrWhiteSpace(fileName))
+        for (int i = 0; i < records.Count; i++)
         {
-            Console.WriteLine("File name cannot be empty.");
-            return null;
-        }
+            AttendanceRecord r = records[i];
+            Student student = FindStudent(r.StudentID);
 
-        if (fileName.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
-        {
-            fileName = fileName[..^4];
-        }
+            string studentName = "";
 
-        foreach (char c in Path.GetInvalidFileNameChars())
-        {
-            fileName = fileName.Replace(c, '_');
-        }
+            if (student != null)
+                studentName = student.Name;
 
-        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-
-        if (string.IsNullOrWhiteSpace(desktop) || !Directory.Exists(desktop))
-        {
-            desktop = Environment.CurrentDirectory;
-        }
-
-        return Path.Combine(desktop, fileName + ".csv");
-    }
-
-    // =====================================================
-    //  PDF EXPORT
-    // =====================================================
-    static void ExportFullReportPdf()
-    {
-        Console.Clear();
-        Console.WriteLine("=== EXPORT FULL PDF REPORT ===");
-
-        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
-
-        if (string.IsNullOrWhiteSpace(desktop) || !Directory.Exists(desktop))
-        {
-            desktop = Environment.CurrentDirectory;
+            lines.Add(
+                CSVValue(r.StudentID) + "," +
+                CSVValue(studentName) + "," +
+                CSVValue(r.Section) + "," +
+                CSVValue(r.Date) + "," +
+                CSVValue(r.Subject) + "," +
+                CSVValue(r.ClassTime) + "," +
+                CSVValue(r.LoginTime) + "," +
+                CSVValue(r.Status) + "," +
+                CSVValue(r.MarkedBy)
+            );
         }
 
         string path = Path.Combine(
-            desktop,
-            $"BSCS1B_Full_Report_{DateTime.Now:yyyyMMdd_HHmmss}.pdf");
+            Environment.CurrentDirectory,
+            fileName
+        );
 
-        try
-        {
-            QuestPDF.Settings.License = LicenseType.Community;
+        File.WriteAllLines(path, lines);
 
-            int present = records.Count(r => r.Status == "Present");
-            int late = records.Count(r => r.Status == "Late");
-            int absent = records.Count(r => r.Status == "Absent");
-
-            double presentRate = records.Count == 0
-                ? 0
-                : (double)present / records.Count * 100;
-
-            Document.Create(document =>
-            {
-                document.Page(page =>
-                {
-                    page.Size(PageSizes.A4.Landscape());
-                    page.Margin(25);
-                    page.DefaultTextStyle(x => x.FontSize(9));
-
-                    page.Header().Column(header =>
-                    {
-                        header.Item().Text("STUDENT ATTENDANCE MONITORING SYSTEM")
-                            .FontSize(18).Bold();
-                        header.Item().Text("BSCS 1B - Complete Report");
-                        header.Item().Text($"Generated: {DateTime.Now:MMMM dd, yyyy hh:mm tt}");
-                    });
-
-                    page.Content().Column(content =>
-                    {
-                        content.Spacing(12);
-
-                        // ---------- 1. STUDENT LIST ----------
-                        content.Item().Text("1. STUDENT LIST").FontSize(13).Bold();
-
-                        if (students.Count == 0)
-                        {
-                            content.Item().Text("No students registered.");
-                        }
-                        else
-                        {
-                            content.Item().Table(table =>
-                            {
-                                table.ColumnsDefinition(columns =>
-                                {
-                                    columns.RelativeColumn(1.5f);
-                                    columns.RelativeColumn(3);
-                                    columns.RelativeColumn(2.5f);
-                                });
-
-                                table.Header(header =>
-                                {
-                                    header.Cell().Element(HeaderCell).Text("Student ID");
-                                    header.Cell().Element(HeaderCell).Text("Name");
-                                    header.Cell().Element(HeaderCell).Text("Registered At");
-                                });
-
-                                foreach (Student s in students.OrderBy(s => s.Id))
-                                {
-                                    table.Cell().Element(BodyCell).Text(s.Id);
-                                    table.Cell().Element(BodyCell).Text(s.Name);
-                                    table.Cell().Element(BodyCell)
-                                        .Text(s.RegisteredAt.ToString("yyyy-MM-dd hh:mm tt"));
-                                }
-                            });
-                        }
-
-                        // ---------- 2. ATTENDANCE RECORDS ----------
-                        content.Item().Text("2. ATTENDANCE RECORDS").FontSize(13).Bold();
-
-                        if (records.Count == 0)
-                        {
-                            content.Item().Text("No attendance records yet.");
-                        }
-                        else
-                        {
-                            content.Item().Table(table =>
-                            {
-                                table.ColumnsDefinition(columns =>
-                                {
-                                    columns.RelativeColumn(1.5f); // Date
-                                    columns.RelativeColumn(1.5f); // Subject
-                                    columns.RelativeColumn(1);    // Class start
-                                    columns.RelativeColumn(1.5f); // Student ID
-                                    columns.RelativeColumn(3);    // Name
-                                    columns.RelativeColumn(1.5f); // Login time
-                                    columns.RelativeColumn(1);    // Status
-                                });
-
-                                table.Header(header =>
-                                {
-                                    header.Cell().Element(HeaderCell).Text("Date");
-                                    header.Cell().Element(HeaderCell).Text("Subject");
-                                    header.Cell().Element(HeaderCell).Text("Class Start");
-                                    header.Cell().Element(HeaderCell).Text("Student ID");
-                                    header.Cell().Element(HeaderCell).Text("Name");
-                                    header.Cell().Element(HeaderCell).Text("Login Time");
-                                    header.Cell().Element(HeaderCell).Text("Status");
-                                });
-
-                                foreach (AttendanceRecord r in records
-                                    .OrderBy(r => r.Date).ThenBy(r => r.ClassTime))
-                                {
-                                    table.Cell().Element(BodyCell).Text(r.Date);
-                                    table.Cell().Element(BodyCell).Text(r.Subject);
-                                    table.Cell().Element(BodyCell).Text(r.ClassTime);
-                                    table.Cell().Element(BodyCell).Text(r.StudentId);
-                                    table.Cell().Element(BodyCell).Text(GetName(r.StudentId));
-                                    table.Cell().Element(BodyCell).Text(r.LoginTime);
-                                    table.Cell().Element(BodyCell).Text(r.Status);
-                                }
-                            });
-                        }
-
-                        // ---------- 3. SUMMARY ----------
-                        content.Item().Text("3. ATTENDANCE SUMMARY").FontSize(13).Bold();
-
-                        content.Item().Text($"Registered Students: {students.Count}");
-                        content.Item().Text($"Total Attendance Records: {records.Count}");
-                        content.Item().Text($"Present: {present}");
-                        content.Item().Text($"Late: {late}");
-                        content.Item().Text($"Absent: {absent}");
-                        content.Item().Text($"Present Rate: {presentRate:F2}%");
-
-                        content.Item().Text("Per-Student Summary").FontSize(11).Bold();
-
-                        if (students.Count == 0)
-                        {
-                            content.Item().Text("No students registered.");
-                        }
-                        else
-                        {
-                            content.Item().Table(table =>
-                            {
-                                table.ColumnsDefinition(columns =>
-                                {
-                                    columns.RelativeColumn(1.5f);
-                                    columns.RelativeColumn(3);
-                                    columns.RelativeColumn(1);
-                                    columns.RelativeColumn(1);
-                                    columns.RelativeColumn(1);
-                                });
-
-                                table.Header(header =>
-                                {
-                                    header.Cell().Element(HeaderCell).Text("Student ID");
-                                    header.Cell().Element(HeaderCell).Text("Name");
-                                    header.Cell().Element(HeaderCell).Text("Present");
-                                    header.Cell().Element(HeaderCell).Text("Late");
-                                    header.Cell().Element(HeaderCell).Text("Absent");
-                                });
-
-                                foreach (Student s in students.OrderBy(s => s.Id))
-                                {
-                                    var mine = records
-                                        .Where(r => r.StudentId.Equals(s.Id, StringComparison.OrdinalIgnoreCase))
-                                        .ToList();
-
-                                    table.Cell().Element(BodyCell).Text(s.Id);
-                                    table.Cell().Element(BodyCell).Text(s.Name);
-                                    table.Cell().Element(BodyCell).Text(mine.Count(r => r.Status == "Present").ToString());
-                                    table.Cell().Element(BodyCell).Text(mine.Count(r => r.Status == "Late").ToString());
-                                    table.Cell().Element(BodyCell).Text(mine.Count(r => r.Status == "Absent").ToString());
-                                }
-                            });
-                        }
-                    });
-
-                    page.Footer().AlignCenter().Text(text =>
-                    {
-                        text.Span("Page ");
-                        text.CurrentPageNumber();
-                        text.Span(" of ");
-                        text.TotalPages();
-                    });
-                });
-            }).GeneratePdf(path);
-
-            Console.WriteLine("\nPDF report created successfully!");
-            Console.WriteLine($"Saved to: {path}");
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"\nCould not create PDF: {ex.Message}");
-        }
+        Console.WriteLine("\nCSV file exported successfully!");
+        Console.WriteLine("Location: " + path);
 
         Pause();
     }
 
-    static IContainer HeaderCell(IContainer container)
-    {
-        return container
-            .Background(Colors.Grey.Lighten2)
-            .Border(0.5f)
-            .BorderColor(Colors.Grey.Lighten1)
-            .Padding(4)
-            .DefaultTextStyle(x => x.Bold());
-    }
-
-    static IContainer BodyCell(IContainer container)
-    {
-        return container
-            .BorderBottom(0.5f)
-            .BorderColor(Colors.Grey.Lighten2)
-            .Padding(4);
-    }
-
-    // =====================================================
-    //  HELPERS
-    // =====================================================
-    static Student? FindStudent(string id)
-    {
-        return students.FirstOrDefault(s => s.Id.Equals(id, StringComparison.OrdinalIgnoreCase));
-    }
-
-    static string GetName(string studentId)
-    {
-        return FindStudent(studentId)?.Name ?? "Unknown Student";
-    }
-
-    static string Fmt(TimeSpan t)
-    {
-        return (DateTime.Today + t).ToString("h:mm tt");
-    }
-
-    static string Csv(string value)
+    static string CSVValue(string value)
     {
         return "\"" + value.Replace("\"", "\"\"") + "\"";
     }
 
-    static void SaveAll()
-    {
-        SaveData(students, studentFile);
-        SaveData(records, attendanceFile);
-    }
+    // ======================================
+    // FIND STUDENT
+    // ======================================
 
-    static void SaveData<T>(List<T> data, string fileName)
+    static Student FindStudent(string id)
     {
-        string json = JsonSerializer.Serialize(
-            data,
-            new JsonSerializerOptions { WriteIndented = true });
-
-        File.WriteAllText(fileName, json);
-    }
-
-    static List<T> LoadData<T>(string fileName)
-    {
-        if (!File.Exists(fileName))
+        for (int i = 0; i < students.Count; i++)
         {
-            return new List<T>();
+            if (students[i].ID.ToLower() == id.ToLower())
+            {
+                return students[i];
+            }
         }
 
-        try
+        return null;
+    }
+
+    // ======================================
+    // FIND ATTENDANCE RECORD
+    // ======================================
+
+    static AttendanceRecord FindRecord(
+        string studentID,
+        string date,
+        string section,
+        string subject)
+    {
+        for (int i = 0; i < records.Count; i++)
         {
-            string json = File.ReadAllText(fileName);
-            return JsonSerializer.Deserialize<List<T>>(json) ?? new List<T>();
+            AttendanceRecord r = records[i];
+
+            if (r.StudentID == studentID &&
+                r.Date == date &&
+                r.Section == section &&
+                r.Subject == subject)
+            {
+                return r;
+            }
         }
-        catch (JsonException)
+
+        return null;
+    }
+
+    // ======================================
+    // SAVE DATA
+    // ======================================
+
+    static void SaveData()
+    {
+        List<string> studentLines = new List<string>();
+        List<string> instructorLines = new List<string>();
+        List<string> attendanceLines = new List<string>();
+
+        for (int i = 0; i < students.Count; i++)
         {
-            Console.WriteLine($"Warning: Could not read {fileName}.");
-            return new List<T>();
+            studentLines.Add(
+                Clean(students[i].ID) + "|" +
+                Clean(students[i].Name) + "|" +
+                Clean(students[i].Section)
+            );
+        }
+
+        for (int i = 0; i < instructors.Count; i++)
+        {
+            instructorLines.Add(
+                Clean(instructors[i].Name) + "|" +
+                Clean(instructors[i].Password)
+            );
+        }
+
+        for (int i = 0; i < records.Count; i++)
+        {
+            AttendanceRecord r = records[i];
+
+            attendanceLines.Add(
+                Clean(r.StudentID) + "|" +
+                Clean(r.Section) + "|" +
+                Clean(r.Date) + "|" +
+                Clean(r.Subject) + "|" +
+                Clean(r.ClassTime) + "|" +
+                Clean(r.LoginTime) + "|" +
+                Clean(r.Status) + "|" +
+                Clean(r.MarkedBy)
+            );
+        }
+
+        File.WriteAllLines("students.txt", studentLines);
+        File.WriteAllLines("instructors.txt", instructorLines);
+        File.WriteAllLines("attendance.txt", attendanceLines);
+    }
+
+    // ======================================
+    // LOAD DATA
+    // ======================================
+
+    static void LoadData()
+    {
+        if (File.Exists("students.txt"))
+        {
+            string[] lines = File.ReadAllLines("students.txt");
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string[] parts = lines[i].Split('|');
+
+                if (parts.Length == 3)
+                {
+                    students.Add(new Student(
+                        parts[0], parts[1], parts[2]
+                    ));
+                }
+            }
+        }
+
+        if (File.Exists("instructors.txt"))
+        {
+            string[] lines = File.ReadAllLines("instructors.txt");
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string[] parts = lines[i].Split('|');
+
+                if (parts.Length == 2)
+                {
+                    instructors.Add(new Instructor(
+                        parts[0], parts[1]
+                    ));
+                }
+            }
+        }
+
+        if (File.Exists("attendance.txt"))
+        {
+            string[] lines = File.ReadAllLines("attendance.txt");
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string[] parts = lines[i].Split('|');
+
+                if (parts.Length == 8)
+                {
+                    records.Add(new AttendanceRecord(
+                        parts[0],
+                        parts[1],
+                        parts[2],
+                        parts[3],
+                        parts[4],
+                        parts[5],
+                        parts[6],
+                        parts[7]
+                    ));
+                }
+            }
         }
     }
+
+    static string Clean(string value)
+    {
+        return value.Replace("|", "/")
+                    .Replace("\n", " ")
+                    .Replace("\r", " ");
+    }
+
+    // ======================================
+    // PAUSE
+    // ======================================
 
     static void Pause()
     {
@@ -894,4 +1089,3 @@ class Program
         Console.ReadLine();
     }
 }
-
